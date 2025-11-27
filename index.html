@@ -1,0 +1,474 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Capybara Rescue: Builder Edition</title>
+    <style>
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background-color: #2c3e50;
+            color: white;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            margin: 0;
+            padding: 20px;
+        }
+        h1 { margin-bottom: 10px; }
+        .container {
+            display: flex;
+            gap: 20px;
+        }
+        #game-wrapper {
+            position: relative;
+            border: 4px solid #34495e;
+            background: #87CEEB; /* Sky blue */
+            width: 800px;
+            height: 600px;
+        }
+        canvas {
+            position: absolute;
+            top: 0;
+            left: 0;
+        }
+        /* UI Panel */
+        #ui-panel {
+            width: 200px;
+            background: #34495e;
+            padding: 15px;
+            border-radius: 8px;
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+        }
+        button {
+            padding: 10px;
+            border: none;
+            border-radius: 4px;
+            cursor: pointer;
+            font-weight: bold;
+            transition: 0.2s;
+        }
+        button:hover { opacity: 0.9; }
+        
+        .mode-btn { background-color: #e67e22; color: white; }
+        .mode-btn.active { background-color: #d35400; border: 2px solid white; }
+        
+        .tool-btn { background-color: #27ae60; color: white; }
+        .tool-btn.active { background-color: #1e8449; border: 2px solid white; }
+
+        .action-btn { background-color: #9b59b6; color: white; }
+        .action-btn.active { background-color: #8e44ad; border: 2px solid white; }
+
+        .control-group {
+            border-top: 1px solid #7f8c8d;
+            padding-top: 10px;
+            margin-top: 5px;
+            display: flex;
+            flex-direction: column;
+            gap: 5px;
+        }
+        label { font-size: 0.8em; color: #bdc3c7; }
+        #status { margin-top: 10px; font-weight: bold; color: #f1c40f; }
+    </style>
+</head>
+<body>
+
+    <h1>Capybara Rescue</h1>
+    
+    <div class="container">
+        <div id="game-wrapper">
+            <!-- Canvas for the Terrain (Static) -->
+            <canvas id="terrainCanvas" width="800" height="600"></canvas>
+            <!-- Canvas for the Entities (Dynamic) -->
+            <canvas id="entityCanvas" width="800" height="600"></canvas>
+        </div>
+
+        <div id="ui-panel">
+            <div id="status">Mode: EDITOR</div>
+            
+            <label>Game Controls</label>
+            <button class="mode-btn active" id="btnEdit" onclick="setMode('EDIT')">🛠 Level Builder</button>
+            <button class="mode-btn" id="btnPlay" onclick="setMode('PLAY')">▶ Play Level</button>
+            <button class="mode-btn" onclick="resetLevel()">🔄 Reset</button>
+
+            <div id="editor-tools" class="control-group">
+                <label>Builder Tools</label>
+                <button class="tool-btn active" onclick="setTool('DRAW')">Draw Earth</button>
+                <button class="tool-btn" onclick="setTool('ERASE')">Eraser</button>
+                <button class="tool-btn" onclick="setTool('SPAWN')">Set Spawn (Green)</button>
+                <button class="tool-btn" onclick="setTool('EXIT')">Set Exit (Red)</button>
+            </div>
+
+            <div id="game-tools" class="control-group" style="display:none;">
+                <label>Capy Skills</label>
+                <button class="action-btn active" onclick="setJob('NONE')">👆 Select</button>
+                <button class="action-btn" onclick="setJob('BLOCKER')">🛑 Blocker</button>
+                <button class="action-btn" onclick="setJob('DIGGER')">⛏ Digger</button>
+                <button class="action-btn" onclick="setJob('BUILDER')">🧱 Builder</button>
+            </div>
+            
+            <div class="control-group">
+                <label>Stats</label>
+                <div id="stats-display">Alive: 0 | Saved: 0</div>
+            </div>
+        </div>
+    </div>
+
+<script>
+    // --- Configuration ---
+    const terrainCanvas = document.getElementById('terrainCanvas');
+    const tCtx = terrainCanvas.getContext('2d', { willReadFrequently: true });
+    const entityCanvas = document.getElementById('entityCanvas');
+    const eCtx = entityCanvas.getContext('2d');
+
+    const WIDTH = 800;
+    const HEIGHT = 600;
+    
+    // Game State
+    let MODE = 'EDIT'; // 'EDIT' or 'PLAY'
+    let editorTool = 'DRAW'; // DRAW, ERASE, SPAWN, EXIT
+    let selectedJob = 'NONE'; // For assigning to Capys
+    
+    let isMouseDown = false;
+    let frameCount = 0;
+    
+    // Level Data
+    let spawnPoint = { x: 50, y: 50 };
+    let exitPoint = { x: 700, y: 500 };
+    
+    // Capybaras
+    let capys = [];
+    const SPAWN_RATE = 60; // Frames between spawns
+    const TOTAL_CAPYS = 20;
+    let capysSpawned = 0;
+    let capysSaved = 0;
+
+    // --- Asset Placeholders (Drawing functions instead of images) ---
+    function drawCapybara(ctx, x, y, job, facingRight) {
+        ctx.save();
+        ctx.translate(x, y);
+        if (!facingRight) ctx.scale(-1, 1);
+        
+        // Body (Brown Rectangle - The "Coconut Dog")
+        ctx.fillStyle = '#8B4513';
+        ctx.fillRect(-6, -10, 12, 10);
+        
+        // Head
+        ctx.fillRect(0, -14, 8, 8);
+        
+        // Eye
+        ctx.fillStyle = 'black';
+        ctx.fillRect(4, -12, 2, 2);
+
+        // Job Indicator
+        if(job === 'BLOCKER') {
+            ctx.fillStyle = 'red';
+            ctx.fillRect(-6, -16, 12, 4);
+        } else if (job === 'BUILDER') {
+            ctx.fillStyle = 'white';
+            ctx.fillRect(2, -8, 4, 4); // Brick
+        } else if (job === 'DIGGER') {
+            ctx.fillStyle = 'silver';
+            ctx.fillRect(2, -2, 4, 4); // Pickaxeish
+        }
+
+        ctx.restore();
+    }
+
+    // --- Input Handling ---
+    entityCanvas.addEventListener('mousedown', (e) => {
+        isMouseDown = true;
+        handleInput(e);
+    });
+    entityCanvas.addEventListener('mousemove', (e) => {
+        if(isMouseDown) handleInput(e);
+    });
+    window.addEventListener('mouseup', () => isMouseDown = false);
+
+    function getMousePos(e) {
+        const rect = entityCanvas.getBoundingClientRect();
+        return {
+            x: e.clientX - rect.left,
+            y: e.clientY - rect.top
+        };
+    }
+
+    function handleInput(e) {
+        const pos = getMousePos(e);
+        
+        if (MODE === 'EDIT') {
+            if (editorTool === 'DRAW') {
+                tCtx.fillStyle = '#654321'; // Dirt color
+                tCtx.beginPath();
+                tCtx.arc(pos.x, pos.y, 15, 0, Math.PI * 2);
+                tCtx.fill();
+            } else if (editorTool === 'ERASE') {
+                tCtx.globalCompositeOperation = 'destination-out';
+                tCtx.beginPath();
+                tCtx.arc(pos.x, pos.y, 20, 0, Math.PI * 2);
+                tCtx.fill();
+                tCtx.globalCompositeOperation = 'source-over';
+            } else if (editorTool === 'SPAWN') {
+                spawnPoint = { x: pos.x, y: pos.y };
+            } else if (editorTool === 'EXIT') {
+                exitPoint = { x: pos.x, y: pos.y };
+            }
+        } else if (MODE === 'PLAY') {
+            // Assign jobs on click
+            if (e.type === 'mousedown') {
+                // Find clicked Capy
+                for(let capy of capys) {
+                    const dx = Math.abs(capy.x - pos.x);
+                    const dy = Math.abs(capy.y - pos.y);
+                    if(dx < 10 && dy < 15) {
+                        capy.job = selectedJob;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    // --- Game Logic ---
+
+    class Capybara {
+        constructor(x, y) {
+            this.x = x;
+            this.y = y;
+            this.vx = 0.5; // Walk speed
+            this.vy = 0;
+            this.width = 12;
+            this.height = 10;
+            this.onGround = false;
+            this.job = 'WALKER'; // WALKER, BLOCKER, DIGGER, BUILDER
+            this.dead = false;
+            this.saved = false;
+            this.jobTimer = 0;
+            this.facingRight = true;
+        }
+
+        update() {
+            if (this.dead || this.saved) return;
+
+            // 1. Apply Gravity
+            if (!this.onGround) {
+                this.vy += 0.2;
+                if(this.vy > 4) this.vy = 4;
+            } else {
+                this.vy = 0;
+            }
+
+            // 2. Job Logic
+            if (this.job === 'BLOCKER') {
+                this.vx = 0;
+                this.vy = 0; // Stick to ground
+                // Blockers don't move
+            } else if (this.job === 'DIGGER') {
+                this.vx = 0;
+                if (frameCount % 10 === 0) {
+                    // Remove pixels below
+                    tCtx.globalCompositeOperation = 'destination-out';
+                    tCtx.beginPath();
+                    // Dig a hole slightly wider than the capy
+                    tCtx.arc(this.x, this.y + 6, 8, 0, Math.PI * 2);
+                    tCtx.fill();
+                    tCtx.globalCompositeOperation = 'source-over';
+                    this.y += 1; // Nudge down
+                }
+                // Check if we dug through (no ground below)
+                if(!checkCollision(this.x, this.y + this.height/2 + 2)) {
+                    this.job = 'WALKER'; // Fall
+                }
+            } else if (this.job === 'BUILDER') {
+                this.vx = 0;
+                if (frameCount % 15 === 0) {
+                    this.jobTimer++;
+                    // Add pixels (Staircase)
+                    tCtx.fillStyle = '#654321';
+                    // Build diagonal up in facing direction
+                    const buildX = this.facingRight ? this.x + 10 : this.x - 10;
+                    tCtx.fillRect(buildX - 5, this.y + 2, 10, 4);
+                    
+                    // Move capy up and over
+                    this.x = this.facingRight ? this.x + 4 : this.x - 4;
+                    this.y -= 4;
+
+                    if (this.jobTimer > 5) { // Build 5 steps then walk
+                        this.job = 'WALKER';
+                        this.jobTimer = 0;
+                    }
+                }
+            } else {
+                // WALKER
+                this.vx = this.facingRight ? 0.8 : -0.8;
+            }
+
+            // 3. Move X (Horizontal)
+            if (this.job === 'WALKER') {
+                // Check for walls (Terrain)
+                let wallX = this.x + (this.facingRight ? 4 : -4);
+                let hitWall = checkCollision(wallX, this.y - 5); // Check head level/chest level
+                
+                // Check for Blockers
+                let hitBlocker = false;
+                for(let other of capys) {
+                    if (other !== this && other.job === 'BLOCKER') {
+                        let dist = Math.abs(other.x - this.x);
+                        let heightDiff = Math.abs(other.y - this.y);
+                        if (dist < 10 && heightDiff < 10) {
+                            hitBlocker = true;
+                        }
+                    }
+                }
+
+                if (hitWall || hitBlocker) {
+                    this.facingRight = !this.facingRight;
+                } else {
+                    this.x += this.vx;
+                }
+            }
+
+            // 4. Move Y (Vertical Collision)
+            let floorCheck = checkCollision(this.x, this.y + 2);
+            if (floorCheck) {
+                this.onGround = true;
+                // Snap to top of pixel? (Simplified: just stop falling)
+                this.y = Math.floor(this.y); 
+            } else {
+                this.onGround = false;
+                this.y += this.vy;
+            }
+
+            // 5. Check Bounds / Death
+            if (this.y > HEIGHT) this.dead = true;
+
+            // 6. Check Exit
+            let distToExit = Math.hypot(this.x - exitPoint.x, this.y - exitPoint.y);
+            if (distToExit < 20) {
+                this.saved = true;
+                capysSaved++;
+            }
+        }
+
+        draw() {
+            if (this.dead || this.saved) return;
+            drawCapybara(eCtx, this.x, this.y, this.job, this.facingRight);
+        }
+    }
+
+    // Helper: Check if a pixel in the terrain canvas is solid
+    function checkCollision(x, y) {
+        if (x < 0 || x >= WIDTH || y < 0 || y >= HEIGHT) return false;
+        // Optimization: Don't read image data every frame for every particle if possible.
+        // For this prototype, we will read 1x1 pixel. 
+        const pixel = tCtx.getImageData(Math.floor(x), Math.floor(y), 1, 1).data;
+        // Check alpha (transparency)
+        return pixel[3] > 100; // If alpha > 100, it's solid
+    }
+
+    // --- Main Loop ---
+    function loop() {
+        // Clear Entity Layer (Terrain layer persists)
+        eCtx.clearRect(0, 0, WIDTH, HEIGHT);
+
+        if (MODE === 'PLAY') {
+            frameCount++;
+
+            // Spawner Logic
+            if (frameCount % SPAWN_RATE === 0 && capysSpawned < TOTAL_CAPYS) {
+                capys.push(new Capybara(spawnPoint.x, spawnPoint.y));
+                capysSpawned++;
+            }
+
+            // Update Capys
+            capys.forEach(c => c.update());
+        }
+
+        // Draw Capys
+        capys.forEach(c => c.draw());
+
+        // Draw Overlay (Spawn and Exit)
+        drawOverlay();
+
+        // Update UI
+        document.getElementById('stats-display').innerText = 
+            `Alive: ${capys.filter(c => !c.dead && !c.saved).length} | Saved: ${capysSaved}`;
+
+        requestAnimationFrame(loop);
+    }
+
+    function drawOverlay() {
+        // Spawn Hatch
+        eCtx.fillStyle = '#2ecc71'; // Green
+        eCtx.fillRect(spawnPoint.x - 15, spawnPoint.y - 15, 30, 10);
+        eCtx.fillStyle = 'white';
+        eCtx.fillText("IN", spawnPoint.x - 5, spawnPoint.y - 18);
+
+        // Exit House
+        eCtx.fillStyle = '#e74c3c'; // Red
+        eCtx.fillRect(exitPoint.x - 15, exitPoint.y - 20, 30, 20);
+        eCtx.fillStyle = 'black';
+        eCtx.fillRect(exitPoint.x - 5, exitPoint.y - 10, 10, 10); // Door
+        eCtx.fillStyle = 'white';
+        eCtx.fillText("OUT", exitPoint.x - 10, exitPoint.y - 22);
+        
+        // Spawn Cursor for Editor
+        if(MODE === 'EDIT') {
+             eCtx.strokeStyle = 'white';
+             eCtx.strokeRect(0,0,WIDTH, HEIGHT);
+        }
+    }
+
+    // --- Control Functions ---
+    function setMode(newMode) {
+        MODE = newMode;
+        document.getElementById('status').innerText = "Mode: " + MODE;
+        document.getElementById('btnEdit').className = MODE === 'EDIT' ? 'mode-btn active' : 'mode-btn';
+        document.getElementById('btnPlay').className = MODE === 'PLAY' ? 'mode-btn active' : 'mode-btn';
+
+        document.getElementById('editor-tools').style.display = MODE === 'EDIT' ? 'flex' : 'none';
+        document.getElementById('game-tools').style.display = MODE === 'PLAY' ? 'flex' : 'none';
+        
+        if (MODE === 'EDIT') {
+            resetLevel(); // Clear capys when going back to edit
+        }
+    }
+
+    function setTool(tool) {
+        editorTool = tool;
+        // Update UI classes
+        const buttons = document.querySelectorAll('#editor-tools .tool-btn');
+        buttons.forEach(b => b.classList.remove('active'));
+        // Find the button with the right onclick and add active (simple hack)
+        event.target.classList.add('active');
+    }
+
+    function setJob(job) {
+        selectedJob = job;
+        const buttons = document.querySelectorAll('#game-tools .action-btn');
+        buttons.forEach(b => b.classList.remove('active'));
+        event.target.classList.add('active');
+    }
+
+    function resetLevel() {
+        capys = [];
+        capysSpawned = 0;
+        capysSaved = 0;
+        frameCount = 0;
+    }
+
+    // --- Init ---
+    // Draw some default ground
+    tCtx.fillStyle = '#654321';
+    tCtx.fillRect(0, 500, 800, 100);
+    tCtx.fillRect(200, 300, 400, 50);
+    tCtx.fillRect(600, 400, 100, 20);
+
+    // Start
+    loop();
+
+</script>
+</body>
+</html>
